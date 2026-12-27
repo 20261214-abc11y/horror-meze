@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>3D迷路ホラー脱出（プロトタイプ）</title>
+  <title>3D迷路ホラー脱出</title>
   <style>
     * {
       box-sizing: border-box;
@@ -417,8 +417,8 @@
   <div id="start-screen" class="overlay-screen">
     <div class="overlay-title">迷路からの脱出</div>
     <div class="overlay-desc">
-      ランダムに生成される暗い迷路に閉じ込められた。<br>
-      壁に貼られた <b>4枚の暗号メモ</b> を見つけ出し、<br>
+      ランダムに生成される広いコンクリート迷路に閉じ込められた。<br>
+      各地に散らばった <b>4枚の暗号メモ</b> を見つけ出し、<br>
       赤い <b>EXIT（脱出口）</b> のロックを解除せよ。<br><br>
       【操作】左下スティック：移動 ／ 画面スワイプ：視点
     </div>
@@ -447,24 +447,24 @@
       }
 
       // ===== ゲーム定数 =====
-      const MAZE_SIZE = 11;       // 迷路のマス数（奇数にすること）
-      const CELL_SIZE = 4.0;      // 1マスの幅(m)
-      const WALL_HEIGHT = 3.4;    // 壁の高さ(m)
-      const EYE_HEIGHT = 1.6;     // プレイヤーの目の高さ(m)
-      const PLAYER_RADIUS = 0.65; // 当たり判定の半径
-      const MOVE_SPEED = 4.8;     // 歩く速さ(m/秒)
+      const MAZE_SIZE = 15;            // 迷路のマス数（11→15に拡張・奇数にすること）
+      const CELL_SIZE = 4.0;           // 1マスの幅(m)
+      const WALL_HEIGHT = 3.4;         // 壁の高さ(m)
+      const EYE_HEIGHT = 1.6;          // プレイヤーの目の高さ(m)
+      const PLAYER_RADIUS = 0.65;      // 当たり判定の半径
+      const MOVE_SPEED = 4.9;          // 歩く速さ(m/秒)
       const LOOK_SENSITIVITY = 0.0052; // スワイプ視点感度
 
       // ===== ゲーム状態 =====
       let isPlaying = false;
       let isKeypadOpen = false;
       let elapsedSeconds = 0;
-      let maze = [];              // 0:通路, 1:壁
-      let secretCode = [];        // 正解の4桁（配列）
+      let maze = [];                   // 0:通路, 1:壁
+      let secretCode = [];             // 正解の4桁
       let foundDigits = [null, null, null, null];
-      let notes = [];             // 壁の暗号メモ情報
-      let exitInfo = null;        // 脱出口情報
-      let currentTarget = null;   // 今近づいているオブジェクト（メモor脱出口）
+      let notes = [];                  // 壁の暗号メモ情報
+      let exitInfo = null;             // 脱出口情報
+      let currentTarget = null;        // 今近づいているオブジェクト
       let keypadInput = '';
       let flashlightOn = true;
 
@@ -498,8 +498,32 @@
       const keypadDisplay = document.getElementById('keypad-display');
       const keypadClose = document.getElementById('keypad-close');
 
-      // ===== Web Audio API（効果音生成・外部ファイル不要） =====
+      // ===== ユーティリティ =====
+      function shuffleArray(arr) {
+        for (let i = arr.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [arr[i], arr[j]] = [arr[j], arr[i]];
+        }
+        return arr;
+      }
+
+      // ===== Web Audio API（コンクリート足音＆効果音生成） =====
       let audioCtx = null;
+      let noiseBuffer = null;
+      let footSide = 0;
+
+      function ensureNoiseBuffer() {
+        if (!audioCtx || noiseBuffer) return;
+        const sampleRate = audioCtx.sampleRate;
+        const length = Math.floor(sampleRate * 0.12);
+        const buffer = audioCtx.createBuffer(1, length, sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < length; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        noiseBuffer = buffer;
+      }
+
       function initAudio() {
         try {
           if (!audioCtx) {
@@ -509,6 +533,7 @@
           if (audioCtx && audioCtx.state === 'suspended') {
             audioCtx.resume();
           }
+          ensureNoiseBuffer();
         } catch (e) {}
       }
 
@@ -532,9 +557,76 @@
         } catch (e) {}
       }
 
-      function playFootstep() {
-        playTone(95 + Math.random() * 25, 0.08, 'triangle', 0.08, 40);
+      // コンクリートの上を靴で歩く硬質な音（ノイズ帯域＋ザラつき＋床の響き）
+      function playConcreteTap(startTime, gainScale, pitchShift) {
+        // 1. 靴底の硬質な衝撃音「コツッ」（バンドパスノイズ）
+        const src1 = audioCtx.createBufferSource();
+        src1.buffer = noiseBuffer;
+        const bp = audioCtx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime((1150 + Math.random() * 260) * pitchShift, startTime);
+        bp.Q.setValueAtTime(2.4, startTime);
+
+        const g1 = audioCtx.createGain();
+        g1.gain.setValueAtTime(0.001, startTime);
+        g1.gain.linearRampToValueAtTime(0.24 * gainScale, startTime + 0.004);
+        g1.gain.exponentialRampToValueAtTime(0.001, startTime + 0.055);
+
+        src1.connect(bp);
+        bp.connect(g1);
+        g1.connect(audioCtx.destination);
+        src1.start(startTime);
+        src1.stop(startTime + 0.065);
+
+        // 2. コンクリートの細かい砂粒・擦れ「ジャリッ」（ハイパスノイズ）
+        const src2 = audioCtx.createBufferSource();
+        src2.buffer = noiseBuffer;
+        const hp = audioCtx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.setValueAtTime(2600 + Math.random() * 500, startTime);
+
+        const g2 = audioCtx.createGain();
+        g2.gain.setValueAtTime(0.001, startTime);
+        g2.gain.linearRampToValueAtTime(0.09 * gainScale, startTime + 0.003);
+        g2.gain.exponentialRampToValueAtTime(0.001, startTime + 0.038);
+
+        src2.connect(hp);
+        hp.connect(g2);
+        g2.connect(audioCtx.destination);
+        src2.start(startTime);
+        src2.stop(startTime + 0.045);
+
+        // 3. 床の低い重み（短い低音アタック）
+        const osc = audioCtx.createOscillator();
+        const g3 = audioCtx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(145 * pitchShift, startTime);
+        osc.frequency.exponentialRampToValueAtTime(52, startTime + 0.045);
+
+        g3.gain.setValueAtTime(0.11 * gainScale, startTime);
+        g3.gain.exponentialRampToValueAtTime(0.001, startTime + 0.05);
+
+        osc.connect(g3);
+        g3.connect(audioCtx.destination);
+        osc.start(startTime);
+        osc.stop(startTime + 0.055);
       }
+
+      function playFootstep() {
+        if (!audioCtx) return;
+        try {
+          ensureNoiseBuffer();
+          if (!noiseBuffer) return;
+          const now = audioCtx.currentTime;
+          footSide = 1 - footSide;
+          const pitchShift = (footSide === 0 ? 0.94 : 1.06) * (0.96 + Math.random() * 0.08);
+          // カカト着地のメイン音
+          playConcreteTap(now, 1.0, pitchShift);
+          // わずかに遅れたつま先着地＆コンクリート廊下の反響
+          playConcreteTap(now + 0.045, 0.28, pitchShift * 1.15);
+        } catch (e) {}
+      }
+
       function playNoteSound() {
         playTone(520, 0.1, 'sine', 0.12, 780);
         setTimeout(() => playTone(780, 0.15, 'sine', 0.12, 1040), 90);
@@ -572,27 +664,22 @@
         ctx.fillStyle = '#474a4d';
         ctx.fillRect(0, 0, 256, 256);
 
-        // 汚れとザラつき
         for (let i = 0; i < 1600; i++) {
           const v = 45 + Math.floor(Math.random() * 45);
           ctx.fillStyle = `rgba(${v},${v},${v},0.35)`;
           ctx.fillRect(Math.random() * 256, Math.random() * 256, 3, 3);
         }
-        // 壁パネルの縦線
         ctx.strokeStyle = 'rgba(20, 20, 24, 0.55)';
         ctx.lineWidth = 3;
         ctx.strokeRect(2, 2, 252, 252);
-        // 下部の幅木（学校・廃墟っぽさ）
         ctx.fillStyle = '#252729';
         ctx.fillRect(0, 224, 256, 32);
-        // 薄いシミ
         ctx.fillStyle = 'rgba(25, 18, 15, 0.28)';
         ctx.beginPath();
         ctx.arc(80, 190, 38, 0, Math.PI * 2);
         ctx.fill();
 
-        const tex = new THREE.CanvasTexture(c);
-        return tex;
+        return new THREE.CanvasTexture(c);
       }
 
       function createFloorTexture() {
@@ -600,15 +687,20 @@
         c.width = 256;
         c.height = 256;
         const ctx = c.getContext('2d');
-        ctx.fillStyle = '#26282b';
+        ctx.fillStyle = '#2a2c2f';
         ctx.fillRect(0, 0, 256, 256);
-        ctx.fillStyle = '#1e2022';
-        ctx.fillRect(0, 0, 128, 128);
-        ctx.fillRect(128, 128, 128, 128);
-        ctx.strokeStyle = '#121315';
-        ctx.lineWidth = 4;
+        // コンクリート床のザラつき
+        for (let i = 0; i < 1200; i++) {
+          const v = 28 + Math.floor(Math.random() * 34);
+          ctx.fillStyle = `rgba(${v},${v},${v},0.35)`;
+          ctx.fillRect(Math.random() * 256, Math.random() * 256, 3, 3);
+        }
+        ctx.strokeStyle = 'rgba(15, 16, 18, 0.65)';
+        ctx.lineWidth = 3;
         ctx.strokeRect(0, 0, 128, 128);
         ctx.strokeRect(128, 128, 128, 128);
+        ctx.strokeRect(128, 0, 128, 128);
+        ctx.strokeRect(0, 128, 128, 128);
         const tex = new THREE.CanvasTexture(c);
         tex.wrapS = THREE.RepeatWrapping;
         tex.wrapT = THREE.RepeatWrapping;
@@ -638,16 +730,13 @@
         c.width = 256;
         c.height = 384;
         const ctx = c.getContext('2d');
-        // 枠
         ctx.fillStyle = '#2b2d30';
         ctx.fillRect(0, 0, 256, 384);
-        // 鉄扉本体
         ctx.fillStyle = '#4a1d1d';
         ctx.fillRect(16, 54, 224, 330);
         ctx.strokeStyle = '#260d0d';
         ctx.lineWidth = 6;
         ctx.strokeRect(16, 54, 224, 330);
-        // 上部の赤いEXIT看板
         ctx.fillStyle = '#1a0505';
         ctx.fillRect(48, 8, 160, 38);
         ctx.strokeStyle = '#ff3b3b';
@@ -658,15 +747,12 @@
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('EXIT', 128, 28);
-        // 扉の中央ラインと取っ手
         ctx.fillStyle = '#888';
         ctx.fillRect(195, 210, 26, 10);
-        // テンキーパネルの絵
         ctx.fillStyle = '#1c2420';
         ctx.fillRect(182, 145, 42, 52);
         ctx.fillStyle = '#4eff88';
         ctx.fillRect(188, 151, 30, 10);
-        // 注意書き
         ctx.fillStyle = '#ddd';
         ctx.font = 'bold 20px sans-serif';
         ctx.fillText('LOCKED', 128, 115);
@@ -679,22 +765,17 @@
         c.width = 256;
         c.height = 320;
         const ctx = c.getContext('2d');
-        // 古びた紙
         ctx.fillStyle = '#e6dec5';
         ctx.fillRect(0, 0, 256, 320);
-        // 汚れ
         ctx.fillStyle = 'rgba(130, 105, 70, 0.25)';
         ctx.fillRect(0, 0, 256, 32);
         ctx.fillRect(0, 280, 256, 40);
-        // 赤いテープ
         ctx.fillStyle = '#a83232';
         ctx.fillRect(92, 6, 72, 20);
-        // 文字
         ctx.fillStyle = '#222';
         ctx.font = 'bold 28px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(`暗号 ${orderIndex + 1}番目`, 128, 84);
-        // 大きな赤い数字
         ctx.fillStyle = '#b31212';
         ctx.font = 'bold 148px sans-serif';
         ctx.fillText(String(digit), 128, 240);
@@ -709,17 +790,15 @@
 
       const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 45);
       camera.rotation.order = 'YXZ';
-      scene.add(camera); // 重要：カメラの子ライトを有効にするためシーンへ追加
+      scene.add(camera);
 
       const renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'high-performance' });
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.setSize(window.innerWidth, window.innerHeight);
 
-      // 全体のわずかな環境光
       const ambientLight = new THREE.AmbientLight(0x2a2e38, 0.55);
       scene.add(ambientLight);
 
-      // プレイヤーの懐中電灯（SpotLight + 近距離用PointLight）
       const spotLight = new THREE.SpotLight(0xfff4d6, 2.2, 18, Math.PI / 4.2, 0.55, 1.3);
       spotLight.position.set(0, 0, 0);
       spotLight.target.position.set(0, -0.1, -5);
@@ -729,8 +808,13 @@
       const playerPointLight = new THREE.PointLight(0xffe8c2, 0.65, 6.5, 1.5);
       camera.add(playerPointLight);
 
-      // 使い回す共通ジオメトリ・マテリアル
+      // リトライ時に使い回す共通ジオメトリ・マテリアル（メモリリーク防止）
+      const totalWorldSize = MAZE_SIZE * CELL_SIZE;
       const wallGeo = new THREE.BoxGeometry(CELL_SIZE, WALL_HEIGHT, CELL_SIZE);
+      const planeWorldGeo = new THREE.PlaneGeometry(totalWorldSize, totalWorldSize);
+      const doorGeo = new THREE.PlaneGeometry(1.9, 2.9);
+      const noteGeo = new THREE.PlaneGeometry(0.85, 1.05);
+
       const wallMat = new THREE.MeshLambertMaterial({ map: createWallTexture() });
       const floorMat = new THREE.MeshLambertMaterial({ map: createFloorTexture() });
       const ceilMat = new THREE.MeshLambertMaterial({ map: createCeilingTexture() });
@@ -741,15 +825,15 @@
 
       const mazeGroup = new THREE.Group();
       scene.add(mazeGroup);
-      let dynamicTextures = [];
+      let dynamicDisposables = [];
 
-      // ===== ランダム迷路生成（穴掘り法＋少しだけ回り道追加） =====
+      // ===== ランダム迷路生成（穴掘り法＋回り道追加） =====
       function generateMazeData() {
         const grid = [];
         for (let z = 0; z < MAZE_SIZE; z++) {
           grid[z] = [];
           for (let x = 0; x < MAZE_SIZE; x++) {
-            grid[z][x] = 1; // 全部壁で初期化
+            grid[z][x] = 1;
           }
         }
 
@@ -760,17 +844,9 @@
           { dx: 2, dz: 0 }
         ];
 
-        function shuffle(arr) {
-          for (let i = arr.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [arr[i], arr[j]] = [arr[j], arr[i]];
-          }
-          return arr;
-        }
-
         function carve(x, z) {
           grid[z][x] = 0;
-          const order = shuffle(dirs.slice());
+          const order = shuffleArray(dirs.slice());
           for (const d of order) {
             const nx = x + d.dx;
             const nz = z + d.dz;
@@ -783,7 +859,7 @@
 
         carve(1, 1);
 
-        // 一本道ばかりにならないよう、内側の壁を少しだけ開けてループを作る
+        // 内側の壁を少し開けてループ（回り道）を追加
         for (let z = 1; z < MAZE_SIZE - 1; z++) {
           for (let x = 1; x < MAZE_SIZE - 1; x++) {
             if (grid[z][x] === 1) {
@@ -798,7 +874,7 @@
         return grid;
       }
 
-      // (1,1)からの距離マップをBFSで作成
+      // (1,1)からの歩数距離マップをBFSで計算
       function computeDistances(grid) {
         const dist = Array.from({ length: MAZE_SIZE }, () => Array(MAZE_SIZE).fill(-1));
         const queue = [{ x: 1, z: 1 }];
@@ -821,14 +897,14 @@
         return dist;
       }
 
-      // 指定セルに隣接する壁の方向一覧を取得
+      // 隣接する壁の方向一覧を取得
       function getAdjacentWalls(grid, gx, gz) {
         const walls = [];
         const check = [
-          { dx: 0, dz: -1, ry: 0 },           // 北の壁（南向き+Z）
-          { dx: 0, dz: 1, ry: Math.PI },      // 南の壁（北向き-Z）
-          { dx: -1, dz: 0, ry: Math.PI / 2 }, // 西の壁（東向き+X）
-          { dx: 1, dz: 0, ry: -Math.PI / 2 }  // 東の壁（西向き-X）
+          { dx: 0, dz: -1, ry: 0 },
+          { dx: 0, dz: 1, ry: Math.PI },
+          { dx: -1, dz: 0, ry: Math.PI / 2 },
+          { dx: 1, dz: 0, ry: -Math.PI / 2 }
         ];
         for (const c of check) {
           const wx = gx + c.dx;
@@ -840,7 +916,7 @@
         return walls;
       }
 
-      // 壁表面にオブジェクトを貼るための座標計算
+      // 壁表面に貼る座標と向きを計算
       function getWallSurfaceTransform(gx, gz, wallDir, y, offset) {
         const cx = gx * CELL_SIZE;
         const cz = gz * CELL_SIZE;
@@ -849,20 +925,23 @@
           x: cx + wallDir.dx * half,
           y: y,
           z: cz + wallDir.dz * half,
-          ry: wallDir.ry
+          ry: wallDir.ry,
+          cellX: cx,
+          cellZ: cz,
+          normalX: -wallDir.dx,
+          normalZ: -wallDir.dz
         };
       }
 
       // ===== 迷路とギミックの初期化 =====
       function buildGameWorld() {
-        // 前回のオブジェクトと動的テクスチャをクリーンアップ
         while (mazeGroup.children.length > 0) {
           mazeGroup.remove(mazeGroup.children[0]);
         }
-        for (const tex of dynamicTextures) {
-          tex.dispose();
+        for (const item of dynamicDisposables) {
+          item.dispose();
         }
-        dynamicTextures = [];
+        dynamicDisposables = [];
 
         maze = generateMazeData();
         const distMap = computeDistances(maze);
@@ -878,15 +957,14 @@
         updateCodeSlotsUI();
 
         // 床と天井
-        const totalSize = MAZE_SIZE * CELL_SIZE;
         const centerOffset = ((MAZE_SIZE - 1) * CELL_SIZE) / 2;
 
-        const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(totalSize, totalSize), floorMat);
+        const floorMesh = new THREE.Mesh(planeWorldGeo, floorMat);
         floorMesh.rotation.x = -Math.PI / 2;
         floorMesh.position.set(centerOffset, 0, centerOffset);
         mazeGroup.add(floorMesh);
 
-        const ceilMesh = new THREE.Mesh(new THREE.PlaneGeometry(totalSize, totalSize), ceilMat);
+        const ceilMesh = new THREE.Mesh(planeWorldGeo, ceilMat);
         ceilMesh.rotation.x = Math.PI / 2;
         ceilMesh.position.set(centerOffset, WALL_HEIGHT, centerOffset);
         mazeGroup.add(ceilMesh);
@@ -902,7 +980,7 @@
           }
         }
 
-        // 壁に隣接する通路セルをすべて集める
+        // 壁に隣接する通路セル一覧
         const candidates = [];
         for (let z = 1; z < MAZE_SIZE - 1; z++) {
           for (let x = 1; x < MAZE_SIZE - 1; x++) {
@@ -921,13 +999,12 @@
         const exitWall = exitCell.adj[0];
         const doorPos = getWallSurfaceTransform(exitCell.x, exitCell.z, exitWall, 1.45, 0.05);
 
-        const doorMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 2.9), doorMat);
+        const doorMesh = new THREE.Mesh(doorGeo, doorMat);
         doorMesh.position.set(doorPos.x, doorPos.y, doorPos.z);
         doorMesh.rotation.y = doorPos.ry;
         mazeGroup.add(doorMesh);
 
-        // 脱出口をほのかに照らす赤い誘導灯
-        const exitLight = new THREE.PointLight(0xff2b2b, 1.2, 7.5);
+        const exitLight = new THREE.PointLight(0xff2b2b, 1.2, 6.8);
         exitLight.position.set(
           exitCell.x * CELL_SIZE + exitWall.dx * (CELL_SIZE / 2 - 0.55),
           2.6,
@@ -937,31 +1014,69 @@
 
         exitInfo = {
           x: doorPos.x,
-          z: doorPos.z
+          z: doorPos.z,
+          cellX: doorPos.cellX,
+          cellZ: doorPos.cellZ,
+          normalX: doorPos.normalX,
+          normalZ: doorPos.normalZ
         };
 
-        // 暗号メモ4枚をランダムな場所に配置（距離3以上を優先）
-        let notePool = candidates.filter(c => c.dist >= 3);
-        if (notePool.length < 4) notePool = candidates.slice();
+        // ===== 4枚の暗号メモを迷路の4エリア全体にしっかり分散配置 =====
+        const mid = Math.floor(MAZE_SIZE / 2);
+        const quadrants = shuffleArray([
+          c => c.x <= mid && c.z <= mid, // 北西
+          c => c.x > mid && c.z <= mid,  // 北東
+          c => c.x <= mid && c.z > mid,  // 南西
+          c => c.x > mid && c.z > mid    // 南東
+        ]);
 
-        for (let i = notePool.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [notePool[i], notePool[j]] = [notePool[j], notePool[i]];
+        const usedKeys = new Set([`${exitCell.x},${exitCell.z}`, '1,1']);
+        const anchorPoints = [
+          { x: 1, z: 1 },
+          { x: exitCell.x, z: exitCell.z }
+        ];
+
+        function minDistToAnchors(cell) {
+          let minD = Infinity;
+          for (const p of anchorPoints) {
+            const d = Math.hypot(cell.x - p.x, cell.z - p.z);
+            if (d < minD) minD = d;
+          }
+          return minD;
         }
 
         notes = [];
-        const noteGeo = new THREE.PlaneGeometry(0.85, 1.05);
         for (let i = 0; i < 4; i++) {
-          const cell = notePool[i];
+          const inQuad = candidates.filter(c => !usedKeys.has(`${c.x},${c.z}`) && quadrants[i](c));
+          // エリア内で、スタート・脱出口・他メモから4.5マス以上離れた場所を最優先
+          let pool = inQuad.filter(c => c.dist >= 4 && minDistToAnchors(c) >= 4.5);
+          if (pool.length === 0) {
+            pool = inQuad.filter(c => c.dist >= 3 && minDistToAnchors(c) >= 3.0);
+          }
+          if (pool.length === 0) {
+            pool = inQuad;
+          }
+          // フォールバック：万が一エリア内が空なら全体から最も遠い候補群を選択
+          if (pool.length === 0) {
+            const remaining = candidates.filter(c => !usedKeys.has(`${c.x},${c.z}`));
+            remaining.sort((a, b) => minDistToAnchors(b) - minDistToAnchors(a));
+            pool = remaining.slice(0, Math.min(5, remaining.length));
+          }
+
+          const cell = pool[Math.floor(Math.random() * pool.length)];
+          usedKeys.add(`${cell.x},${cell.z}`);
+          anchorPoints.push({ x: cell.x, z: cell.z });
+
           const wallDir = cell.adj[Math.floor(Math.random() * cell.adj.length)];
           const pos = getWallSurfaceTransform(cell.x, cell.z, wallDir, 1.65, 0.04);
 
           const tex = createNoteTexture(i, secretCode[i]);
-          dynamicTextures.push(tex);
           const mat = new THREE.MeshLambertMaterial({
             map: tex,
-            emissive: new THREE.Color(0x242018) // 暗闇でもうっすら紙とわかる視認性
+            emissive: new THREE.Color(0x242018)
           });
+          dynamicDisposables.push(tex, mat);
+
           const mesh = new THREE.Mesh(noteGeo, mat);
           mesh.position.set(pos.x, pos.y, pos.z);
           mesh.rotation.y = pos.ry;
@@ -972,23 +1087,26 @@
             digit: secretCode[i],
             x: pos.x,
             z: pos.z,
+            cellX: pos.cellX,
+            cellZ: pos.cellZ,
+            normalX: pos.normalX,
+            normalZ: pos.normalZ,
             found: false
           });
         }
 
-        // プレイヤーをスタート地点(1,1)へ配置し、開いている通路の方を向かせる
+        // スタート地点(1,1)へ配置し、開いている通路の方を向かせる
         camera.position.set(1 * CELL_SIZE, EYE_HEIGHT, 1 * CELL_SIZE);
         pitch = 0;
         if (maze[1][2] === 0) {
-          yaw = -Math.PI / 2; // 東
+          yaw = -Math.PI / 2;
         } else if (maze[2][1] === 0) {
-          yaw = Math.PI;      // 南
+          yaw = Math.PI;
         } else {
           yaw = 0;
         }
         camera.rotation.set(pitch, yaw, 0);
 
-        // 状態リセット
         elapsedSeconds = 0;
         updateTimerUI();
         currentTarget = null;
@@ -1026,6 +1144,7 @@
         moveTouchId = null;
         lookTouchId = null;
         keysPressed = {};
+        isMouseDragging = false;
         joystickKnob.style.transform = 'translate(0px, 0px)';
       }
 
@@ -1045,6 +1164,19 @@
           isWallAt(x - r, z + r) ||
           isWallAt(x + r, z + r)
         );
+      }
+
+      // 対象オブジェクトの正面かつ同じ通路内にいるか判定（壁越し誤反応防止）
+      function getInteractDistance(item) {
+        const dx = camera.position.x - item.x;
+        const dz = camera.position.z - item.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 2.95) return Infinity;
+        const frontDot = dx * item.normalX + dz * item.normalZ;
+        if (frontDot <= 0) return Infinity;
+        const cellDist = Math.hypot(camera.position.x - item.cellX, camera.position.z - item.cellZ);
+        if (cellDist > 2.95) return Infinity;
+        return dist;
       }
 
       // ===== テンキー操作 =====
@@ -1081,7 +1213,6 @@
             return;
           }
           if (keypadInput === secretCode.join('')) {
-            // 脱出成功！
             playUnlockSound();
             closeKeypad();
             isPlaying = false;
@@ -1089,7 +1220,6 @@
             clearTimeEl.textContent = 'クリアタイム: ' + formatTime(elapsedSeconds);
             clearScreen.classList.remove('hidden');
           } else {
-            // 不正解
             playErrorSound();
             keypadDisplay.classList.add('error');
             showToast('暗号が違うようだ…', 1800);
@@ -1112,7 +1242,7 @@
       });
       keypadClose.addEventListener('click', closeKeypad);
 
-      // ===== アクションボタン（メモ取得／EXIT暗号画面） =====
+      // ===== アクションボタン =====
       actionBtn.addEventListener('click', () => {
         if (!isPlaying || isKeypadOpen || !currentTarget) return;
         initAudio();
@@ -1144,7 +1274,7 @@
         lightBtn.classList.toggle('off', !flashlightOn);
       });
 
-      // ===== マルチタッチ操作（移動ジョイスティック＋視点スワイプ） =====
+      // ===== マルチタッチ操作 =====
       function updateJoystick(touch) {
         const rect = joystickZone.getBoundingClientRect();
         const cx = rect.left + rect.width / 2;
@@ -1159,12 +1289,13 @@
           dy = (dy / dist) * maxDist;
         }
         joystickKnob.style.transform = `translate(${dx}px, ${dy}px)`;
-        moveVec.x = dx / maxDist;  // 右が+
-        moveVec.y = -dy / maxDist; // 上が+（前進）
+        moveVec.x = dx / maxDist;
+        moveVec.y = -dy / maxDist;
       }
 
       joystickZone.addEventListener('touchstart', (e) => {
         if (!isPlaying || isKeypadOpen) return;
+        initAudio();
         e.preventDefault();
         e.stopPropagation();
         if (moveTouchId === null && e.changedTouches.length > 0) {
@@ -1176,8 +1307,8 @@
 
       window.addEventListener('touchstart', (e) => {
         if (!isPlaying || isKeypadOpen) return;
-        // UIボタンやモーダル上でのタッチは視点操作にしない
         if (e.target.closest('button, #joystick-zone, #keypad-modal, .overlay-screen')) return;
+        initAudio();
         for (const t of e.changedTouches) {
           if (lookTouchId === null && t.identifier !== moveTouchId) {
             lookTouchId = t.identifier;
@@ -1226,11 +1357,18 @@
       window.addEventListener('touchend', endTouch);
       window.addEventListener('touchcancel', endTouch);
 
-      // ===== おまけ：PCブラウザ確認用（WASD＋マウスドラッグ） =====
+      // タブ切り替え・別アプリ移動時の入力張り付き防止
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) resetInputState();
+      });
+      window.addEventListener('blur', resetInputState);
+
+      // ===== おまけ：PC確認用 =====
       window.addEventListener('keydown', (e) => { keysPressed[e.code] = true; });
       window.addEventListener('keyup', (e) => { keysPressed[e.code] = false; });
       canvas.addEventListener('mousedown', (e) => {
         if (!isPlaying || isKeypadOpen) return;
+        initAudio();
         isMouseDragging = true;
         lastLookPos.x = e.clientX;
         lastLookPos.y = e.clientY;
@@ -1254,7 +1392,7 @@
         startScreen.classList.add('hidden');
         clearScreen.classList.add('hidden');
         isPlaying = true;
-        showToast('迷路から4枚の暗号メモを探して脱出しよう！', 3000);
+        showToast('広い迷路に散らばる4枚の暗号メモを探そう！', 3000);
       }
 
       startBtn.addEventListener('click', startNewGame);
@@ -1278,7 +1416,6 @@
           elapsedSeconds += dt;
           updateTimerUI();
 
-          // 移動入力（ジョイスティック＋キーボード合算）
           let inputForward = moveVec.y;
           let inputRight = moveVec.x;
           if (keysPressed['KeyW'] || keysPressed['ArrowUp']) inputForward += 1;
@@ -1300,7 +1437,6 @@
             const vx = (forwardX * f + rightX * r) * MOVE_SPEED * dt;
             const vz = (forwardZ * f + rightZ * r) * MOVE_SPEED * dt;
 
-            // XとZを分けて当たり判定（壁に沿ってスムーズに滑る）
             const nextX = camera.position.x + vx;
             if (!isColliding(nextX, camera.position.z)) {
               camera.position.x = nextX;
@@ -1310,9 +1446,9 @@
               camera.position.z = nextZ;
             }
 
-            // 足音とわずかな歩行揺れ
+            // コンクリート足音とわずかな歩行揺れ
             stepTimer += dt * Math.min(mag, 1);
-            if (stepTimer >= 0.44) {
+            if (stepTimer >= 0.42) {
               stepTimer = 0;
               playFootstep();
             }
@@ -1325,17 +1461,17 @@
 
           // 近くのオブジェクト（脱出口 or メモ）を検出
           let nearest = null;
-          let minDist = 3.2;
+          let minDist = Infinity;
 
           if (exitInfo) {
-            const dExit = Math.hypot(camera.position.x - exitInfo.x, camera.position.z - exitInfo.z);
+            const dExit = getInteractDistance(exitInfo);
             if (dExit < minDist) {
               minDist = dExit;
               nearest = { type: 'exit', data: exitInfo };
             }
           }
           for (const note of notes) {
-            const dNote = Math.hypot(camera.position.x - note.x, camera.position.z - note.z);
+            const dNote = getInteractDistance(note);
             if (dNote < minDist) {
               minDist = dNote;
               nearest = { type: 'note', data: note };
@@ -1361,7 +1497,6 @@
         renderer.render(scene, camera);
       }
 
-      // 初期背景として迷路を1度生成して描画
       buildGameWorld();
       requestAnimationFrame(animate);
     })();
